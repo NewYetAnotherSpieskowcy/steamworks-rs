@@ -1,7 +1,10 @@
+use std::ptr::null_mut;
+
 use super::*;
 use crate::networking_types::NetworkingIdentity;
 #[cfg(test)]
 use serial_test::serial;
+use steamworks_sys::{EVoiceResult, SteamAPI_ISteamUser_DecompressVoice};
 
 /// Access to the steam user interface
 pub struct User {
@@ -9,7 +12,93 @@ pub struct User {
     pub(crate) _inner: Arc<Inner>,
 }
 
+#[derive(Debug)]
+pub struct VoiceError(pub EVoiceResult);
+
+impl VoiceError {
+    pub fn no_data(&self) -> bool {
+        self.0 == EVoiceResult::k_EVoiceResultNoData
+    }
+}
+
+const BUFFER_SIZE: usize = 64 * 1024;
+
 impl User {
+    pub fn start_voice(&self) {
+        unsafe {
+            sys::SteamAPI_ISteamUser_StartVoiceRecording(self.user);
+        }
+    }
+
+    pub fn stop_voice(&self) {
+        unsafe {
+            sys::SteamAPI_ISteamUser_StopVoiceRecording(self.user);
+        }
+    }
+
+    pub fn get_available_voice(&self) -> Result<u32, VoiceError> {
+        unsafe {
+            let mut size: u32 = 0;
+            let res =
+                sys::SteamAPI_ISteamUser_GetAvailableVoice(self.user, &mut size, null_mut(), 0);
+
+            if res == EVoiceResult::k_EVoiceResultOK {
+                return Ok(size);
+            }
+            Err(VoiceError(res))
+        }
+    }
+
+    pub fn get_voice(&self) -> Result<Vec<u8>, VoiceError> {
+        let mut buffer = vec![0; BUFFER_SIZE];
+        let mut bytes_written: u32 = 0;
+        unsafe {
+            let res = sys::SteamAPI_ISteamUser_GetVoice(
+                self.user,
+                true,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut bytes_written,
+                false,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+            );
+            if res == EVoiceResult::k_EVoiceResultOK {
+                buffer.truncate(bytes_written as usize);
+                return Ok(buffer);
+            }
+            Err(VoiceError(res))
+        }
+    }
+
+    pub fn decompress_voice(
+        &self,
+        mut compressed: Vec<u8>,
+        sample_rate: u32,
+    ) -> Result<Vec<i16>, VoiceError> {
+        let mut buffer = vec![0; BUFFER_SIZE];
+        let mut bytes_written: u32 = 0;
+        unsafe {
+            let res = SteamAPI_ISteamUser_DecompressVoice(
+                self.user,
+                compressed.as_mut_ptr().cast(),
+                compressed.len() as u32,
+                buffer.as_mut_ptr().cast(),
+                (buffer.len() * std::mem::size_of::<i16>()) as u32,
+                &mut bytes_written,
+                sample_rate,
+            );
+            if res == EVoiceResult::k_EVoiceResultOK {
+                buffer.truncate(bytes_written as usize);
+                return Ok(buffer);
+            }
+
+            Err(VoiceError(res))
+        }
+    }
+
     /// Returns the steam id of the current user
     pub fn steam_id(&self) -> SteamId {
         unsafe { SteamId(sys::SteamAPI_ISteamUser_GetSteamID(self.user)) }
